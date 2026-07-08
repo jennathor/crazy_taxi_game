@@ -1,0 +1,293 @@
+#!/usr/bin/env node
+// Crazy Taxi logic tests — pure Node, no browser needed. Run: node test.mjs
+// Stubs the browser APIs game.js touches, imports the real game module,
+// and drives it frame-by-frame with a deterministic clock.
+import assert from 'node:assert/strict';
+
+// ---------- browser stubs ----------
+const els = {};
+for (const id of ['hud', 'best', 'start', 'gameover', 'finalScore', 'startBtn', 'restartBtn']) {
+  els[id] = {
+    textContent: '',
+    onclick: null,
+    childNodes: [{ textContent: '' }],
+    classList: {
+      _s: new Set(id === 'gameover' ? ['hidden'] : []),
+      add(c) { this._s.add(c); },
+      remove(c) { this._s.delete(c); },
+      contains(c) { return this._s.has(c); },
+    },
+  };
+}
+// canvas 2d context: absorb any call/property access
+const ctxProxy = new Proxy(function () {}, {
+  get: () => ctxProxy,
+  apply: () => ctxProxy,
+  set: () => true,
+});
+const canvas = { width: 0, height: 0, getContext: () => ctxProxy };
+const listeners = {};
+let NOW = 0, rafCb = null;
+Object.assign(globalThis, {
+  window: globalThis,
+  innerWidth: 1280,
+  innerHeight: 800,
+  addEventListener: (t, f) => (listeners[t] ??= []).push(f),
+  document: {
+    createElement: () => canvas,
+    body: { appendChild() {} },
+    getElementById: (id) => els[id],
+  },
+  localStorage: {
+    _s: {},
+    getItem(k) { return this._s[k] ?? null; },
+    setItem(k, v) { this._s[k] = String(v); },
+  },
+  performance: { now: () => NOW },
+  requestAnimationFrame: (cb) => { rafCb = cb; },
+});
+
+await import('./game.js');
+const T = globalThis.__test;
+const G = T.get;
+
+// ---------- drivers ----------
+const FRAME = 1000 / 60;
+function frame(ms = FRAME) {
+  NOW += ms;
+  const cb = rafCb;
+  rafCb = null;
+  cb(NOW);
+}
+function sim(seconds) {
+  for (let i = 0, n = Math.round(seconds * 60); i < n; i++) frame();
+}
+function key(code) {
+  for (const f of listeners.keydown) f({ code, preventDefault() {} });
+}
+function startGame() {
+  els.startBtn.onclick();
+  frame();
+}
+function gameIsOver() {
+  return !G().playing && !els.gameover.classList.contains('hidden');
+}
+
+let passed = 0;
+function test(name, fn) {
+  fn();
+  passed++;
+  console.log(`✓ ${name}`);
+}
+
+// ---------- tests ----------
+test('boot: game loads, start screen showing, not playing', () => {
+  assert.equal(G().playing, false);
+  assert.equal(G().lane, 1);
+  assert.ok(!els.start.classList.contains('hidden'), 'start overlay visible');
+  assert.ok(els.gameover.classList.contains('hidden'), 'game-over overlay hidden');
+  assert.ok(rafCb, 'render loop registered');
+});
+
+test('input: keys are ignored before the game starts', () => {
+  key('ArrowLeft');
+  key('Space');
+  assert.equal(G().lane, 1);
+  assert.equal(G().vy, 0);
+});
+
+test('start: button starts the run and hides the overlay', () => {
+  startGame();
+  assert.equal(G().playing, true);
+  assert.equal(G().distance > 0, true, 'distance accumulates');
+  assert.ok(els.start.classList.contains('hidden'));
+});
+
+test('driving: distance accrues, speed ramps, HUD shows meters', () => {
+  T.set({ nextSpawnAt: 1e9 }); // no obstacles; this test only measures driving
+  const s0 = G().speed, d0 = G().distance;
+  sim(10);
+  const s1 = G().speed, d1 = G().distance;
+  assert.ok(d1 > d0 + 190 && d1 < d0 + 230, `~200m in 10s at ~20m/s, got ${d1 - d0}`);
+  assert.ok(Math.abs(s1 - (s0 + 3.5)) < 0.1, `speed ramps 0.35/s, got +${s1 - s0}`);
+  assert.match(els.hud.childNodes[0].textContent, /^\d+ m$/);
+});
+
+test('driving: speed caps at MAX_SPEED (55)', () => {
+  T.set({ speed: 54.8, nextSpawnAt: 1e9 });
+  sim(2);
+  assert.equal(G().speed, 55);
+});
+
+test('driving: a long frame stall cannot teleport the taxi (dt clamp)', () => {
+  T.set({ speed: 30 });
+  const d0 = G().distance;
+  frame(2000); // 2s hitch
+  assert.ok(G().distance - d0 <= 30 * 0.05 + 0.01, 'one frame advances at most 50ms of travel');
+});
+
+test('lanes: arrows switch lanes and clamp to the 3-lane road', () => {
+  startGame();
+  T.set({ nextSpawnAt: 1e9 });
+  key('ArrowLeft');
+  assert.equal(G().lane, 0);
+  key('ArrowLeft');
+  assert.equal(G().lane, 0, 'clamped at left lane');
+  key('ArrowRight'); key('ArrowRight');
+  assert.equal(G().lane, 2);
+  key('ArrowRight');
+  assert.equal(G().lane, 2, 'clamped at right lane');
+});
+
+test('lanes: taxi slides smoothly to the lane center', () => {
+  sim(1);
+  assert.ok(Math.abs(G().taxiX - 3) < 0.05, `taxi settles at x=3, got ${G().taxiX}`);
+});
+
+test('jump: parabolic arc — apex ~1.4, lands in ~0.75s', () => {
+  key('Space');
+  let apex = 0, landedAt = null;
+  for (let i = 1; i <= 60; i++) {
+    frame();
+    apex = Math.max(apex, G().taxiY);
+    if (landedAt === null && i > 5 && G().taxiY === 0) landedAt = i / 60;
+  }
+  assert.ok(apex > 1.2 && apex < 1.55, `apex ${apex}`);
+  assert.ok(landedAt > 0.6 && landedAt < 0.9, `landed at ${landedAt}s`);
+});
+
+test('jump: no double-jump while airborne', () => {
+  key('Space');
+  sim(0.3);
+  const vyMid = G().vy;
+  key('Space');
+  assert.equal(G().vy, vyMid, 'mid-air Space must not re-launch');
+});
+
+test('spawning: first obstacle appears at 40m, at the far spawn line', () => {
+  startGame();
+  for (let i = 0; i < 600 && G().distance < 41; i++) frame();
+  assert.ok(T.obstacles.length >= 1, 'an obstacle spawned by 41m');
+  assert.ok(T.obstacles[0].z > -160 && T.obstacles[0].z < -150, 'spawned at z=-160 and moving');
+});
+
+test('spawning: all four types occur; every obstacle is survivable', () => {
+  T.obstacles.length = 0;
+  for (let i = 0; i < 600; i++) T.spawn();
+  const kinds = new Set();
+  for (const o of T.obstacles) {
+    kinds.add(`${o.low}:${Math.round(o.halfW * 100)}`);
+    assert.equal(o.z, -160);
+    if (o.low) {
+      assert.equal(o.h, 0.7);
+      assert.ok([1.15, 2.65, 4.15].some((w) => Math.abs(o.halfW - w) < 1e-9), `low width ${o.halfW}`);
+    } else {
+      assert.equal(o.h, 2.4);
+      assert.ok(Math.abs(o.halfW - 1.15) < 1e-9, 'high obstacles span exactly 1 lane');
+      assert.ok([-3, 0, 3].includes(o.x), `high obstacle centered on a lane, got ${o.x}`);
+    }
+    // fairness: jumpable, or at least one lane left open (hitbox math from the game)
+    const blockedLanes = [-3, 0, 3].filter((lx) => Math.abs(o.x - lx) < o.halfW + 0.7);
+    assert.ok(o.low || blockedLanes.length < 3, 'non-jumpable obstacle must leave a free lane');
+  }
+  assert.equal(kinds.size, 4, `saw ${kinds.size}/4 obstacle types in 600 spawns`);
+  T.obstacles.length = 0;
+});
+
+test('collision: driving into a low barrier on the ground ends the game', () => {
+  startGame();
+  T.set({ nextSpawnAt: 1e9 });
+  T.obstacles.push({ x: 0, halfW: 1.15, h: 0.7, z: -6, low: true });
+  sim(0.6);
+  assert.ok(gameIsOver(), 'game over after hitting the barrier');
+  assert.match(els.finalScore.textContent, /You drove \d+ m — Best: \d+ m/);
+});
+
+test('restart: button resets distance, lane, obstacles, and hides overlay', () => {
+  els.restartBtn.onclick();
+  frame();
+  const s = G();
+  assert.equal(s.playing, true);
+  assert.ok(s.distance < 1);
+  assert.equal(s.lane, 1);
+  assert.equal(T.obstacles.length, 0);
+  assert.ok(els.gameover.classList.contains('hidden'));
+});
+
+test('collision: jumping clears a low barrier', () => {
+  startGame();
+  T.set({ nextSpawnAt: 1e9 });
+  key('Space');
+  T.obstacles.push({ x: 0, halfW: 1.15, h: 0.7, z: -6, low: true });
+  sim(1);
+  assert.equal(G().playing, true, 'airborne taxi passes over the barrier');
+});
+
+test('collision: jumping does NOT clear a high sign', () => {
+  startGame();
+  T.set({ nextSpawnAt: 1e9 });
+  key('Space');
+  T.obstacles.push({ x: 0, halfW: 1.15, h: 2.4, z: -6, low: false });
+  sim(1);
+  assert.ok(gameIsOver(), 'high obstacles must be dodged, not jumped');
+});
+
+test('collision: switching lanes dodges an obstacle', () => {
+  startGame();
+  T.set({ nextSpawnAt: 1e9 });
+  key('ArrowLeft');
+  T.obstacles.push({ x: 0, halfW: 1.15, h: 2.4, z: -30, low: false });
+  sim(2.2);
+  assert.equal(G().playing, true, 'taxi in the left lane survives a center-lane sign');
+});
+
+test('despawn: passed obstacles are removed from the world', () => {
+  assert.equal(T.obstacles.length, 0, 'dodged obstacle cleaned up after passing the camera');
+});
+
+test('difficulty: spawn gap shrinks from ~1.2–2s early to ~0.6–0.9s late', () => {
+  startGame();
+  const gapAt = (dist) => {
+    T.set({ distance: dist, nextSpawnAt: dist });
+    frame();
+    const s = G();
+    T.obstacles.length = 0;
+    return (s.nextSpawnAt - s.distance) / s.speed;
+  };
+  for (let i = 0; i < 30; i++) {
+    const early = gapAt(50), late = gapAt(5000);
+    assert.ok(early >= 1.15 && early <= 2.01, `early gap ${early}s`);
+    assert.ok(late >= 0.58 && late <= 0.92, `late gap ${late}s`);
+  }
+});
+
+test('score: crash records the distance as the high score', () => {
+  startGame();
+  T.set({ nextSpawnAt: 1e9, distance: 500 });
+  T.obstacles.push({ x: 0, halfW: 4.15, h: 2.4, z: -4, low: false });
+  sim(0.5);
+  assert.ok(gameIsOver());
+  const best = Number(localStorage.getItem('crazyTaxiBest'));
+  assert.ok(best >= 500, `best saved to localStorage, got ${best}`);
+  assert.equal(els.best.textContent, `Best: ${best} m`);
+});
+
+test('score: a worse run never lowers the saved best', () => {
+  const before = Number(localStorage.getItem('crazyTaxiBest'));
+  startGame();
+  T.set({ nextSpawnAt: 1e9, distance: 10 });
+  T.obstacles.push({ x: 0, halfW: 4.15, h: 2.4, z: -4, low: false });
+  sim(0.5);
+  assert.ok(gameIsOver());
+  assert.equal(Number(localStorage.getItem('crazyTaxiBest')), before);
+});
+
+test('resize: canvas tracks the window size', () => {
+  globalThis.innerWidth = 999;
+  globalThis.innerHeight = 600;
+  for (const f of listeners.resize) f();
+  assert.equal(canvas.width, 999);
+  assert.equal(canvas.height, 600);
+});
+
+console.log(`\nAll ${passed} tests passed.`);

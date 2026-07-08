@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crazy Taxi</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: system-ui, sans-serif; }
+  #hud {
+    position: fixed; top: 12px; left: 16px; color: #fff; z-index: 5;
+    font-size: 22px; font-weight: 700; text-shadow: 0 2px 4px rgba(0,0,0,.6);
+  }
+  #hud small { display: block; font-size: 14px; font-weight: 400; opacity: .85; }
+  .overlay {
+    position: fixed; inset: 0; z-index: 10;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 18px; background: rgba(0,0,0,.35); color: #fff; text-align: center;
+  }
+  .overlay.hidden { display: none; }
+  .overlay h1 { margin: 0; font-size: 56px; text-shadow: 0 3px 8px rgba(0,0,0,.7); }
+  .overlay p { margin: 0; font-size: 20px; text-shadow: 0 2px 4px rgba(0,0,0,.7); }
+  .overlay button {
+    font-size: 32px; font-weight: 700; color: #fff; background: #1faa3c;
+    border: none; border-radius: 14px; padding: 22px 70px; cursor: pointer;
+    box-shadow: 0 6px 0 #14732a, 0 10px 24px rgba(0,0,0,.4);
+  }
+  .overlay button:active { transform: translateY(4px); box-shadow: 0 2px 0 #14732a; }
+  .keys { font-size: 15px; opacity: .9; }
+</style>
+</head>
+<body>
+  <div id="hud">0 m<small id="best"></small></div>
+
+  <div id="start" class="overlay">
+    <h1>🚕 Crazy Taxi</h1>
+    <p class="keys">← → switch lanes &nbsp;·&nbsp; Space to jump</p>
+    <button id="startBtn">Start</button>
+  </div>
+
+  <div id="gameover" class="overlay hidden">
+    <h1>Game Over</h1>
+    <p id="finalScore"></p>
+    <button id="restartBtn">Restart</button>
+  </div>
+
+  <script>addEventListener('error', e => { document.getElementById('hud').textContent = '⚠ ' + (e.message || 'failed to load ' + (e.target.src || '')); }, true)</script>
+  <script type="module" src="game.js"></script>
+</body>
+</html>
