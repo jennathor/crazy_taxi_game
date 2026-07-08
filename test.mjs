@@ -301,6 +301,18 @@ test('streets: a moving car intercepts a taxi that stays put', () => {
   assert.ok(gameIsOver(), 'car crosses into the taxi lane at arrival time');
 });
 
+test('police: cruiser follows lane changes with a delay', () => {
+  startGame();
+  T.set({ nextSpawnAt: 1e9 });
+  sim(1); // both settled in the center lane
+  key('ArrowRight');
+  sim(0.15);
+  const mid = G();
+  assert.ok(mid.taxiX - mid.policeX > 0.5, `police lags mid-switch (taxi ${mid.taxiX}, police ${mid.policeX})`);
+  sim(2);
+  assert.ok(Math.abs(G().policeX - 3) < 0.1, 'police catches up to the new lane');
+});
+
 test('difficulty: spawn gap shrinks from ~1.2–2s early to ~0.6–0.9s late', () => {
   startGame();
   const gapAt = (dist) => {

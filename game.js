@@ -139,6 +139,7 @@ const finalScoreEl = document.getElementById('finalScore');
 
 let playing = false;
 let lane = 1, taxiX = 0, taxiY = 0, vy = 0;
+let policeX = 0;  // pursuing cruiser; follows lanes with a delay, never jumps
 let speed = START_SPEED, distance = 0, nextSpawnAt = 0, dashScroll = 0;
 let best = Number(localStorage.getItem('crazyTaxiBest') || 0);
 bestEl.textContent = best ? `Best: ${best} m` : '';
@@ -156,7 +157,7 @@ addEventListener('keydown', (e) => {
 function start() {
   obstacles.length = 0;
   streets.length = 0;
-  lane = 1; taxiX = 0; taxiY = 0; vy = 0;
+  lane = 1; taxiX = 0; taxiY = 0; vy = 0; policeX = 0;
   speed = START_SPEED; distance = 0; nextSpawnAt = 40;
   startOverlay.classList.add('hidden');
   overOverlay.classList.add('hidden');
@@ -374,6 +375,49 @@ function drawTaxi() {
   ctx.fillText('TAXI', p.x, p.y - 1.6 * u);
 }
 
+function drawPolice() {
+  const p = project(policeX, 0, 2.8);   // a little behind the taxi
+  const u = p.s;
+
+  ctx.globalAlpha = 0.3;
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.ellipse(p.x, p.y, 1.1 * u, 0.28 * u, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  // wheels
+  ctx.fillStyle = '#222';
+  ctx.fillRect(p.x - 0.98 * u, p.y - 0.34 * u, 0.34 * u, 0.36 * u);
+  ctx.fillRect(p.x + 0.64 * u, p.y - 0.34 * u, 0.34 * u, 0.36 * u);
+  // body: white with black lower band
+  ctx.fillStyle = '#f2f2f2';
+  ctx.fillRect(p.x - 0.9 * u, p.y - 1.0 * u, 1.8 * u, 0.8 * u);
+  ctx.fillStyle = '#1a1a1a';
+  ctx.fillRect(p.x - 0.9 * u, p.y - 0.62 * u, 1.8 * u, 0.28 * u);
+  ctx.fillStyle = '#fff';
+  ctx.font = `bold ${Math.round(0.15 * u)}px sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('POLICE', p.x, p.y - 0.48 * u);
+  // bumper + plate
+  ctx.fillStyle = '#8f979c';
+  ctx.fillRect(p.x - 0.95 * u, p.y - 0.34 * u, 1.9 * u, 0.16 * u);
+  ctx.fillStyle = '#eee';
+  ctx.fillRect(p.x - 0.28 * u, p.y - 0.33 * u, 0.56 * u, 0.14 * u);
+  // cabin + rear window
+  ctx.fillStyle = '#f2f2f2';
+  ctx.fillRect(p.x - 0.72 * u, p.y - 1.5 * u, 1.44 * u, 0.52 * u);
+  ctx.fillStyle = '#333c44';
+  ctx.fillRect(p.x - 0.58 * u, p.y - 1.44 * u, 1.16 * u, 0.38 * u);
+  // flashing lightbar
+  const flash = cloudT % 0.6 < 0.3;
+  ctx.fillStyle = flash ? '#ff2222' : '#7a0000';
+  ctx.fillRect(p.x - 0.4 * u, p.y - 1.66 * u, 0.36 * u, 0.16 * u);
+  ctx.fillStyle = flash ? '#003a8c' : '#2277ff';
+  ctx.fillRect(p.x + 0.04 * u, p.y - 1.66 * u, 0.36 * u, 0.16 * u);
+}
+
 function drawClouds() {
   ctx.fillStyle = '#fff';
   ctx.globalAlpha = 0.9;
@@ -414,16 +458,29 @@ function render() {
     }
   }
 
-  // cross streets: lighter strip with stop lines; buildings drawn later occlude
-  // the part between blocks, so it reads as an intersection
+  // cross streets: asphalt matches the main road so the junction is seamless;
+  // markings stop clear of the intersection box, like real road paint
   for (const st of streets) {
     const zb = st.z - 3;
     if (zb > CAM_Z - 1) continue;
     const zf = Math.min(st.z + 3, CAM_Z - 1);
     const alpha = Math.max(0, Math.min(1, (st.z - SPAWN_Z) / 15));
-    groundStrip(-20, 20, zb, zf, '#454545', alpha);
-    groundStrip(-20, 20, zb, zb + 0.3, '#e8e8e8', alpha * 0.85);
-    groundStrip(-20, 20, zf - 0.3, zf, '#e8e8e8', alpha * 0.85);
+    groundStrip(-20, 20, zb, zf, '#3a3a3a', alpha);
+    // stop bars only across the main road
+    groundStrip(-ROAD_HALF, ROAD_HALF, zb, zb + 0.3, '#e8e8e8', alpha * 0.85);
+    groundStrip(-ROAD_HALF, ROAD_HALF, zf - 0.3, zf, '#e8e8e8', alpha * 0.85);
+    // yellow edge lines along the cross street, broken at the main road
+    for (const ze of [st.z - 2.7, st.z + 2.55]) {
+      if (ze + 0.15 > CAM_Z - 1) continue;
+      groundStrip(-20, -5.2, ze, ze + 0.15, '#ffcc00', alpha);
+      groundStrip(5.2, 20, ze, ze + 0.15, '#ffcc00', alpha);
+    }
+    // white center dashes, also broken at the main road
+    if (st.z + 0.08 < CAM_Z - 1) {
+      for (const dx of [-20, -16, -12, -8.5, 6, 9.5, 13.5, 17.5]) {
+        groundStrip(dx, dx + 2.5, st.z - 0.08, st.z + 0.08, '#fff', alpha);
+      }
+    }
   }
 
   // horizon haze (under the scenery — items handle their own distance fade)
@@ -440,6 +497,10 @@ function render() {
     if (it.kind === 'car') {
       drawCar(it.car, it.z, Math.min(1, (it.z - SPAWN_Z) / 15));
     } else if (it.kind) {
+      // never draw scenery on top of a cross street
+      const zNear = it.z + (it.depth ? 0 : 1);
+      const zFar = it.z - (it.depth || 1);
+      if (streets.some((st) => zFar < st.z + 4 && zNear > st.z - 4)) continue;
       const alpha = Math.max(0, Math.min(1, (it.z + 215) / 25));
       if (!alpha) continue;
       if (it.kind === 'bldg') drawBuilding(it, alpha);
@@ -453,6 +514,7 @@ function render() {
   }
 
   drawTaxi();
+  drawPolice();   // nearer to the camera, so drawn last
 }
 
 // ---------- game loop ----------
@@ -470,6 +532,8 @@ function tick(now) {
 
     // taxi: slide toward lane, jump physics
     taxiX += (LANE_X[lane] - taxiX) * Math.min(1, dt * 12);
+    // police chases the taxi's x with a slower lerp = built-in reaction delay
+    policeX += (taxiX - policeX) * Math.min(1, dt * 4);
     if (taxiY > 0 || vy > 0) {
       vy -= GRAVITY * dt;
       taxiY = Math.max(0, taxiY + vy * dt);
@@ -525,7 +589,7 @@ requestAnimationFrame(tick);
 
 // ponytail: test hook consumed by test.mjs; inert in normal play
 window.__test = {
-  get: () => ({ playing, lane, taxiX, taxiY, vy, speed, distance, nextSpawnAt, best }),
+  get: () => ({ playing, lane, taxiX, taxiY, vy, speed, distance, nextSpawnAt, best, policeX }),
   set: (p) => {
     if (p.distance !== undefined) distance = p.distance;
     if (p.nextSpawnAt !== undefined) nextSpawnAt = p.nextSpawnAt;
