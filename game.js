@@ -96,6 +96,24 @@ function pickType() {
   return OBSTACLE_TYPES[0];
 }
 
+// ---------- cross streets ----------
+// perpendicular side street; 60% chance a car crosses it, timed to reach a
+// random lane as the street reaches the taxi — jump it or switch lanes
+const streets = [];
+const CAR_COLORS = ['#3498db', '#e74c3c', '#9b59b6', '#16a085', '#5d6d7e'];
+const CAR_HALF_W = 1.6;   // car length along x (it drives sideways)
+function spawnStreet() {
+  let car = null;
+  if (Math.random() < 0.6) {
+    const dir = Math.random() < 0.5 ? 1 : -1;
+    const startX = -dir * (15 + Math.random() * 5);  // emerges from behind the buildings
+    const aim = LANE_X[Math.floor(Math.random() * 3)];
+    const eta = -SPAWN_Z / speed;                    // time until the street reaches the taxi
+    car = { x: startX, vx: (aim - startX) / eta, color: CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)] };
+  }
+  streets.push({ z: SPAWN_Z, car });
+}
+
 const obstacles = [];
 function spawnObstacle() {
   const type = pickType();
@@ -105,6 +123,11 @@ function spawnObstacle() {
   if (type.lanes === 1) x = LANE_X[Math.floor(Math.random() * 3)];
   if (type.lanes === 2) x = Math.random() < 0.5 ? -LANE_W / 2 : LANE_W / 2;
   obstacles.push({ x, halfW: width / 2, h, z: SPAWN_Z, low: type.low });
+}
+
+function spawnNext() {
+  if (Math.random() < 0.22) spawnStreet();
+  else spawnObstacle();
 }
 
 // ---------- state & input ----------
@@ -132,6 +155,7 @@ addEventListener('keydown', (e) => {
 
 function start() {
   obstacles.length = 0;
+  streets.length = 0;
   lane = 1; taxiX = 0; taxiY = 0; vy = 0;
   speed = START_SPEED; distance = 0; nextSpawnAt = 40;
   startOverlay.classList.add('hidden');
@@ -273,6 +297,30 @@ function drawSign(o, alpha) {
   ctx.globalAlpha = 1;
 }
 
+// crossing car, seen from the side
+function drawCar(car, z, alpha) {
+  if (z > CAM_Z - 1) return;
+  const p = project(car.x, 0, z), u = p.s;
+  ctx.globalAlpha = alpha * 0.3;
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.ellipse(p.x, p.y, 1.7 * u, 0.22 * u, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = car.color;
+  ctx.fillRect(p.x - 1.6 * u, p.y - 0.72 * u, 3.2 * u, 0.54 * u);
+  ctx.fillRect(p.x - 0.8 * u, p.y - 1.12 * u, 1.6 * u, 0.44 * u);
+  ctx.fillStyle = '#333c44';
+  ctx.fillRect(p.x - 0.65 * u, p.y - 1.05 * u, 1.3 * u, 0.32 * u);
+  ctx.fillStyle = '#222';
+  for (const wx of [-0.95, 0.95]) {
+    ctx.beginPath();
+    ctx.arc(p.x + wx * u, p.y - 0.2 * u, 0.26 * u, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
 // ---------- drawing: taxi & sky ----------
 function drawTaxi() {
   const g = project(taxiX, 0, 0);       // ground point (shadow)
@@ -366,6 +414,18 @@ function render() {
     }
   }
 
+  // cross streets: lighter strip with stop lines; buildings drawn later occlude
+  // the part between blocks, so it reads as an intersection
+  for (const st of streets) {
+    const zb = st.z - 3;
+    if (zb > CAM_Z - 1) continue;
+    const zf = Math.min(st.z + 3, CAM_Z - 1);
+    const alpha = Math.max(0, Math.min(1, (st.z - SPAWN_Z) / 15));
+    groundStrip(-20, 20, zb, zf, '#454545', alpha);
+    groundStrip(-20, 20, zb, zb + 0.3, '#e8e8e8', alpha * 0.85);
+    groundStrip(-20, 20, zf - 0.3, zf, '#e8e8e8', alpha * 0.85);
+  }
+
   // horizon haze (under the scenery — items handle their own distance fade)
   const haze = ctx.createLinearGradient(0, HORIZON, 0, HORIZON + H * 0.09);
   haze.addColorStop(0, '#87ceeb');
@@ -373,10 +433,13 @@ function render() {
   ctx.fillStyle = haze;
   ctx.fillRect(0, HORIZON, W, H * 0.09);
 
-  // scenery + obstacles, far → near, fading in from the haze
-  const items = [...scenery, ...obstacles].sort((a, b) => a.z - b.z);
+  // scenery + obstacles + crossing cars, far → near, fading in from the haze
+  const cars = streets.filter((s) => s.car).map((s) => ({ kind: 'car', z: s.z, car: s.car }));
+  const items = [...scenery, ...obstacles, ...cars].sort((a, b) => a.z - b.z);
   for (const it of items) {
-    if (it.kind) {
+    if (it.kind === 'car') {
+      drawCar(it.car, it.z, Math.min(1, (it.z - SPAWN_Z) / 15));
+    } else if (it.kind) {
       const alpha = Math.max(0, Math.min(1, (it.z + 215) / 25));
       if (!alpha) continue;
       if (it.kind === 'bldg') drawBuilding(it, alpha);
@@ -419,8 +482,22 @@ function tick(now) {
       if (s.z - (s.depth || 0) > CAM_Z + 2) s.z -= SCEN_LOOP;
     }
 
+    // streets scroll like obstacles; their cars drive across the road
+    for (let i = streets.length - 1; i >= 0; i--) {
+      const st = streets[i];
+      st.z += speed * dt;
+      if (st.car) st.car.x += st.car.vx * dt;
+      if (st.z - 3 > DESPAWN_Z) { streets.splice(i, 1); continue; }
+      // crossing cars are jumpable like low obstacles
+      if (st.car && Math.abs(st.z) < TAXI_HALF_L + 1.0 &&
+          Math.abs(st.car.x - taxiX) < TAXI_HALF_W + CAR_HALF_W - 0.2 &&
+          taxiY <= LOW_H) {
+        gameOver();
+      }
+    }
+
     if (distance >= nextSpawnAt) {
-      spawnObstacle();
+      spawnNext();
       // reaction window shrinks with distance: ~1.2–2s early → ~0.6–0.9s by 2500m
       const d = Math.min(1, distance / 2500);
       const gap = (1.2 - 0.6 * d) + Math.random() * (0.8 - 0.5 * d);
@@ -455,5 +532,7 @@ window.__test = {
     if (p.speed !== undefined) speed = p.speed;
   },
   obstacles,
+  streets,
   spawn: spawnObstacle,
+  spawnNext,
 };

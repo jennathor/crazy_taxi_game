@@ -245,6 +245,62 @@ test('despawn: passed obstacles are removed from the world', () => {
   assert.equal(T.obstacles.length, 0, 'dodged obstacle cleaned up after passing the camera');
 });
 
+test('streets: spawn mix includes obstacles, empty streets, and trafficked streets', () => {
+  startGame();
+  T.set({ nextSpawnAt: 1e9 });
+  T.obstacles.length = 0;
+  T.streets.length = 0;
+  for (let i = 0; i < 400; i++) T.spawnNext();
+  assert.ok(T.obstacles.length > 0, 'regular obstacles still spawn');
+  assert.ok(T.streets.length > 0, 'cross-streets spawn');
+  const withCar = T.streets.filter((s) => s.car);
+  assert.ok(withCar.length > 0, 'some streets have a crossing car');
+  assert.ok(withCar.length < T.streets.length, 'some streets are empty');
+  for (const s of withCar) {
+    assert.equal(s.z, -160, 'streets spawn at the far line');
+    assert.ok(Math.abs(s.car.x) >= 15, 'car starts off-road, behind the buildings');
+    assert.ok(Math.sign(s.car.vx) === -Math.sign(s.car.x), 'car drives toward the road');
+  }
+  T.obstacles.length = 0;
+  T.streets.length = 0;
+});
+
+test('streets: a crossing car in your lane ends the game', () => {
+  startGame();
+  T.set({ nextSpawnAt: 1e9 });
+  T.streets.push({ z: -6, car: { x: 0, vx: 0, color: '#333' } });
+  sim(0.6);
+  assert.ok(gameIsOver(), 'stationary taxi hit by car blocking its lane');
+});
+
+test('streets: jumping clears a crossing car', () => {
+  startGame();
+  T.set({ nextSpawnAt: 1e9 });
+  key('Space');
+  T.streets.push({ z: -6, car: { x: 0, vx: 0, color: '#333' } });
+  sim(1);
+  assert.equal(G().playing, true, 'airborne taxi passes over the car');
+});
+
+test('streets: switching lanes dodges a crossing car', () => {
+  startGame();
+  T.set({ nextSpawnAt: 1e9 });
+  key('ArrowRight');
+  T.streets.push({ z: -30, car: { x: 0, vx: 0, color: '#333' } });
+  sim(2.2);
+  assert.equal(G().playing, true, 'taxi in the right lane survives');
+  assert.equal(T.streets.length, 0, 'passed street despawns');
+});
+
+test('streets: a moving car intercepts a taxi that stays put', () => {
+  startGame();
+  T.set({ nextSpawnAt: 1e9 });
+  // car starts off-road, timed to reach the center lane as the street arrives
+  T.streets.push({ z: -30, car: { x: -10, vx: 6.9, color: '#333' } });
+  sim(2.2);
+  assert.ok(gameIsOver(), 'car crosses into the taxi lane at arrival time');
+});
+
 test('difficulty: spawn gap shrinks from ~1.2–2s early to ~0.6–0.9s late', () => {
   startGame();
   const gapAt = (dist) => {
