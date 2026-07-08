@@ -1,6 +1,6 @@
 # 🚕 Crazy Taxi
 
-Third-person endless-runner in the browser: drive a taxi down a straight 3-lane road, switch lanes with ← →, jump low obstacles with Space, and survive as long as you can while the speed ramps up. Pure Canvas 2D pseudo-3D — no WebGL, no GPU, no dependencies, no build step.
+Third-person endless-runner in the browser: drive a taxi down a straight 3-lane road, switch lanes (← → or swipe), jump low obstacles (Space or tap), and survive as long as you can while the speed ramps up. Touch devices get swipe/tap controls automatically, with matching on-screen instructions. Pure Canvas 2D pseudo-3D — no WebGL, no GPU, no dependencies, no build step.
 
 ## Run
 
@@ -23,6 +23,7 @@ Pure-Node logic tests — no browser, no dependencies, no framework. The script 
 - **Boot & flow** — start screen state, Start/Restart buttons, overlays, keys ignored before start
 - **Driving** — distance accrual, speed ramp rate, speed cap, frame-stall (dt) clamp, HUD format
 - **Lanes** — arrow-key switching, clamping at road edges, smooth slide to lane center
+- **Touch** — swipe left/right switches lanes, tap in place jumps, vertical drags are ignored, all inputs gated until the game starts; touch devices get swapped-in instructions on the start screen
 - **Jump** — arc apex and landing time, no double-jump while airborne
 - **Spawning** — first spawn distance, all four obstacle types occur, fairness (non-jumpable obstacles always leave a free lane)
 - **Collision** — grounded hit stops the taxi and starts the catch-up cutscene, Game Over only shows once it completes, jump clears low barriers, jump does *not* clear high signs, lane switch dodges, passed obstacles despawn

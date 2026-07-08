@@ -198,6 +198,31 @@ addEventListener('keydown', (e) => {
   }
 });
 
+// touch controls: swipe left/right to change lanes, tap in place to jump
+const TAP_MAX_MOVE = 15, SWIPE_MIN_MOVE = 40;
+let touchX = 0, touchY = 0;
+canvas.addEventListener('touchstart', (e) => {
+  const t = e.changedTouches[0];
+  touchX = t.clientX; touchY = t.clientY;
+}, { passive: true });
+canvas.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+canvas.addEventListener('touchend', (e) => {
+  if (!playing) return;
+  const t = e.changedTouches[0];
+  const dx = t.clientX - touchX, dy = t.clientY - touchY;
+  if (Math.abs(dx) < TAP_MAX_MOVE && Math.abs(dy) < TAP_MAX_MOVE) {
+    if (taxiY === 0) vy = JUMP_V;
+  } else if (Math.abs(dx) > SWIPE_MIN_MOVE && Math.abs(dx) > Math.abs(dy)) {
+    lane = dx < 0 ? Math.max(0, lane - 1) : Math.min(2, lane + 1);
+  }
+});
+
+// swap the start-screen instructions for touch devices
+const isTouchDevice = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+if (isTouchDevice) {
+  document.getElementById('controls').textContent = 'Swipe to change lanes · Tap to jump';
+}
+
 function start() {
   obstacles.length = 0;
   streets.length = 0;

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 
 // ---------- browser stubs ----------
 const els = {};
-for (const id of ['hud', 'best', 'start', 'gameover', 'finalScore', 'startBtn', 'restartBtn']) {
+for (const id of ['hud', 'best', 'start', 'gameover', 'finalScore', 'startBtn', 'restartBtn', 'controls']) {
   els[id] = {
     textContent: '',
     onclick: null,
@@ -25,7 +25,11 @@ const ctxProxy = new Proxy(function () {}, {
   apply: () => ctxProxy,
   set: () => true,
 });
-const canvas = { width: 0, height: 0, getContext: () => ctxProxy };
+const canvasListeners = {};
+const canvas = {
+  width: 0, height: 0, getContext: () => ctxProxy,
+  addEventListener: (t, f) => (canvasListeners[t] ??= []).push(f),
+};
 const listeners = {};
 let NOW = 0, rafCb = null;
 Object.assign(globalThis, {
@@ -33,6 +37,7 @@ Object.assign(globalThis, {
   innerWidth: 1280,
   innerHeight: 800,
   addEventListener: (t, f) => (listeners[t] ??= []).push(f),
+  matchMedia: () => ({ matches: false }),
   document: {
     createElement: () => canvas,
     body: { appendChild() {} },
@@ -65,6 +70,11 @@ function sim(seconds) {
 function key(code) {
   for (const f of listeners.keydown) f({ code, preventDefault() {} });
 }
+function touch(x1, y1, x2, y2) {
+  const touch1 = { clientX: x1, clientY: y1 }, touch2 = { clientX: x2, clientY: y2 };
+  for (const f of canvasListeners.touchstart) f({ changedTouches: [touch1] });
+  for (const f of canvasListeners.touchend) f({ changedTouches: [touch2] });
+}
 function startGame() {
   els.startBtn.onclick();
   frame();
@@ -89,9 +99,16 @@ test('boot: game loads, start screen showing, not playing', () => {
   assert.ok(rafCb, 'render loop registered');
 });
 
-test('input: keys are ignored before the game starts', () => {
+test('boot: desktop (non-touch) leaves the keyboard instructions untouched', () => {
+  // this environment's matchMedia stub reports a fine pointer (mouse) — the
+  // touch-instructions swap in game.js must not fire in that case
+  assert.equal(els.controls.textContent, '', 'controls text left at its default');
+});
+
+test('input: keys and touches are ignored before the game starts', () => {
   key('ArrowLeft');
   key('Space');
+  touch(400, 400, 250, 400); // would be a left swipe once playing
   assert.equal(G().lane, 1);
   assert.equal(G().vy, 0);
 });
@@ -163,6 +180,26 @@ test('jump: no double-jump while airborne', () => {
   key('Space');
   assert.equal(G().vy, vyMid, 'mid-air Space must not re-launch');
 });
+
+test('touch: tap in place jumps', () => {
+  startGame();
+  T.set({ nextSpawnAt: 1e9 });
+  touch(400, 400, 405, 403); // tiny movement, well under the tap threshold
+  assert.ok(G().vy > 0, 'a stationary tap launches a jump');
+});
+
+test('touch: swipe left/right switches lanes, ignoring vertical drags', () => {
+  startGame();
+  T.set({ nextSpawnAt: 1e9 });
+  sim(1); // settle into the starting (center) lane
+  touch(400, 400, 250, 405); // swipe left
+  assert.equal(G().lane, 0, 'swipe left moves to the left lane');
+  touch(400, 400, 550, 405); // swipe right
+  assert.equal(G().lane, 1, 'swipe right moves back a lane');
+  touch(400, 200, 410, 500); // long vertical drag, negligible horizontal movement
+  assert.equal(G().lane, 1, 'a vertical swipe is ignored');
+});
+
 
 test('spawning: something appears at 40m, at the far spawn line', () => {
   startGame();
