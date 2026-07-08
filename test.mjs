@@ -371,6 +371,41 @@ test('difficulty: spawn gap shrinks from ~1.2–2s early to ~0.6–0.9s late', (
   }
 });
 
+test('difficulty: obstacle mix gets harsher past 2750m (fewer easy lows, more must-switch highs)', () => {
+  const sample = (dist) => {
+    T.set({ distance: dist });
+    T.obstacles.length = 0;
+    for (let i = 0; i < 2000; i++) T.spawn();
+    const n = T.obstacles.length;
+    const low1 = T.obstacles.filter((o) => o.low && Math.abs(o.halfW - 1.15) < 1e-9).length / n;
+    const high1 = T.obstacles.filter((o) => !o.low).length / n;
+    T.obstacles.length = 0;
+    return { low1, high1 };
+  };
+  const easy = sample(0), hard = sample(3000);
+  assert.ok(Math.abs(easy.low1 - 0.333) < 0.05, `easy low-1-lane ~1/3, got ${easy.low1}`);
+  assert.ok(Math.abs(hard.low1 - 0.111) < 0.05, `hard low-1-lane ~1/9, got ${hard.low1}`);
+  assert.ok(hard.high1 > easy.high1 + 0.05, `hard mode spawns more high obstacles (easy ${easy.high1}, hard ${hard.high1})`);
+});
+
+test('difficulty: cross-streets get more frequent and more trafficked past 2750m', () => {
+  const sample = (dist) => {
+    T.set({ distance: dist });
+    T.obstacles.length = 0;
+    T.streets.length = 0;
+    for (let i = 0; i < 2000; i++) T.spawnNext();
+    const streetShare = T.streets.length / 2000;
+    const carShare = T.streets.filter((s) => s.car).length / T.streets.length;
+    T.obstacles.length = 0;
+    T.streets.length = 0;
+    return { streetShare, carShare };
+  };
+  const easy = sample(0), hard = sample(3000);
+  assert.ok(Math.abs(easy.streetShare - 0.22) < 0.05, `easy street share ~0.22, got ${easy.streetShare}`);
+  assert.ok(hard.streetShare > easy.streetShare + 0.05, `hard mode has more cross-streets (easy ${easy.streetShare}, hard ${hard.streetShare})`);
+  assert.ok(hard.carShare > easy.carShare + 0.05, `hard mode streets are more often trafficked (easy ${easy.carShare}, hard ${hard.carShare})`);
+});
+
 test('score: crash records the distance as the high score', () => {
   startGame();
   T.set({ nextSpawnAt: 1e9, distance: 500 });

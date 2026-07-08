@@ -85,6 +85,9 @@ const clouds = Array.from({ length: 6 }, () => ({
 }));
 let cloudT = 0;
 
+// ---------- difficulty tiers ----------
+const HARD_DISTANCE = 2750; // past here: harsher obstacle mix + denser traffic
+
 // ---------- obstacle types ----------
 // weighted list: lanes = how many lanes blocked, low = jumpable
 const OBSTACLE_TYPES = [
@@ -93,23 +96,36 @@ const OBSTACLE_TYPES = [
   { lanes: 2, low: true,  weight: 2 },  // low, 2 lanes
   { lanes: 3, low: true,  weight: 1 },  // low, full road — jump only
 ];
-const WEIGHT_SUM = OBSTACLE_TYPES.reduce((s, t) => s + t.weight, 0);
+// past HARD_DISTANCE: fewer easy single-lane-low, more must-switch and full-width
+const HARD_OBSTACLE_TYPES = [
+  { lanes: 1, low: true,  weight: 1 },
+  { lanes: 1, low: false, weight: 4 },
+  { lanes: 2, low: true,  weight: 2 },
+  { lanes: 3, low: true,  weight: 2 },
+];
 
+function weightedPick(list) {
+  const sum = list.reduce((s, t) => s + t.weight, 0);
+  let r = Math.random() * sum;
+  for (const t of list) { if ((r -= t.weight) < 0) return t; }
+  return list[0];
+}
 function pickType() {
-  let r = Math.random() * WEIGHT_SUM;
-  for (const t of OBSTACLE_TYPES) { if ((r -= t.weight) < 0) return t; }
-  return OBSTACLE_TYPES[0];
+  return weightedPick(distance >= HARD_DISTANCE ? HARD_OBSTACLE_TYPES : OBSTACLE_TYPES);
 }
 
 // ---------- cross streets ----------
-// perpendicular side street; 60% chance a car crosses it, timed to reach a
-// random lane as the street reaches the taxi — jump it or switch lanes
+// perpendicular side street; a car crosses it more and more often as
+// distance grows, timed to reach a random lane as the street reaches the
+// taxi — jump it or switch lanes
+const STREET_CAR_CHANCE = 0.6, STREET_CAR_CHANCE_HARD = 0.8;
 const streets = [];
 const CAR_COLORS = ['#3498db', '#e74c3c', '#9b59b6', '#16a085', '#5d6d7e'];
 const CAR_HALF_W = 1.6;   // car length along x (it drives sideways)
 function spawnStreet() {
   let car = null;
-  if (Math.random() < 0.6) {
+  const carChance = distance >= HARD_DISTANCE ? STREET_CAR_CHANCE_HARD : STREET_CAR_CHANCE;
+  if (Math.random() < carChance) {
     const dir = Math.random() < 0.5 ? 1 : -1;
     const startX = -dir * (15 + Math.random() * 5);  // emerges from behind the buildings
     const aim = LANE_X[Math.floor(Math.random() * 3)];
@@ -130,8 +146,10 @@ function spawnObstacle() {
   obstacles.push({ x, halfW: width / 2, h, z: SPAWN_Z, low: type.low });
 }
 
+const STREET_CHANCE = 0.22, STREET_CHANCE_HARD = 0.35;
 function spawnNext() {
-  if (Math.random() < 0.22) spawnStreet();
+  const streetChance = distance >= HARD_DISTANCE ? STREET_CHANCE_HARD : STREET_CHANCE;
+  if (Math.random() < streetChance) spawnStreet();
   else spawnObstacle();
 }
 
