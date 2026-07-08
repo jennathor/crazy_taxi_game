@@ -25,9 +25,9 @@ Pure-Node logic tests — no browser, no dependencies, no framework. The script 
 - **Lanes** — arrow-key switching, clamping at road edges, smooth slide to lane center
 - **Jump** — arc apex and landing time, no double-jump while airborne
 - **Spawning** — first spawn distance, all four obstacle types occur, fairness (non-jumpable obstacles always leave a free lane)
-- **Collision** — grounded hit ends the game, jump clears low barriers, jump does *not* clear high signs, lane switch dodges, passed obstacles despawn
+- **Collision** — grounded hit stops the taxi and starts the catch-up cutscene, Game Over only shows once it completes, jump clears low barriers, jump does *not* clear high signs, lane switch dodges, passed obstacles despawn
 - **Cross-streets** — spawn mix (empty and trafficked), crossing car hits / is jumped / is dodged, moving car intercepts on time
-- **Police** — pursuing cruiser trails the taxi's lane changes with a delay
+- **Police** — cruiser replays the taxi's lane changes and jumps after a fixed delay, following distance recedes with the run until it's out of view, catches up and closes the gap during the crash cutscene
 - **Difficulty** — spawn gap shrinks from ~1.2–2s early to ~0.6–0.9s by 2500m
 - **Score** — crash saves distance to localStorage, a worse run never lowers the best
 - **Resize** — canvas tracks the window

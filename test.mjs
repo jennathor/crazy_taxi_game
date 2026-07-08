@@ -164,11 +164,13 @@ test('jump: no double-jump while airborne', () => {
   assert.equal(G().vy, vyMid, 'mid-air Space must not re-launch');
 });
 
-test('spawning: first obstacle appears at 40m, at the far spawn line', () => {
+test('spawning: something appears at 40m, at the far spawn line', () => {
   startGame();
   for (let i = 0; i < 600 && G().distance < 41; i++) frame();
-  assert.ok(T.obstacles.length >= 1, 'an obstacle spawned by 41m');
-  assert.ok(T.obstacles[0].z > -160 && T.obstacles[0].z < -150, 'spawned at z=-160 and moving');
+  // the first spawn is an obstacle or a cross-street (~22% chance) — either is valid
+  assert.ok(T.obstacles.length >= 1 || T.streets.length >= 1, 'something spawned by 41m');
+  const z = T.obstacles[0]?.z ?? T.streets[0]?.z;
+  assert.ok(z > -160 && z < -150, 'spawned at z=-160 and moving');
 });
 
 test('spawning: all four types occur; every obstacle is survivable', () => {
@@ -198,8 +200,11 @@ test('collision: driving into a low barrier on the ground ends the game', () => 
   startGame();
   T.set({ nextSpawnAt: 1e9 });
   T.obstacles.push({ x: 0, halfW: 1.15, h: 0.7, z: -6, low: true });
-  sim(0.6);
-  assert.ok(gameIsOver(), 'game over after hitting the barrier');
+  sim(0.35);
+  assert.equal(G().playing, false, 'taxi stops on impact, before the catch-up cutscene finishes');
+  assert.ok(!gameIsOver(), 'overlay waits for the police cruiser to catch up');
+  sim(1.2);
+  assert.ok(gameIsOver(), 'game over shows once the cutscene completes');
   assert.match(els.finalScore.textContent, /You drove \d+ m — Best: \d+ m/);
 });
 
@@ -228,7 +233,7 @@ test('collision: jumping does NOT clear a high sign', () => {
   T.set({ nextSpawnAt: 1e9 });
   key('Space');
   T.obstacles.push({ x: 0, halfW: 1.15, h: 2.4, z: -6, low: false });
-  sim(1);
+  sim(1.8);
   assert.ok(gameIsOver(), 'high obstacles must be dodged, not jumped');
 });
 
@@ -269,7 +274,7 @@ test('streets: a crossing car in your lane ends the game', () => {
   startGame();
   T.set({ nextSpawnAt: 1e9 });
   T.streets.push({ z: -6, car: { x: 0, vx: 0, color: '#333' } });
-  sim(0.6);
+  sim(1.6);
   assert.ok(gameIsOver(), 'stationary taxi hit by car blocking its lane');
 });
 
@@ -297,7 +302,7 @@ test('streets: a moving car intercepts a taxi that stays put', () => {
   T.set({ nextSpawnAt: 1e9 });
   // car starts off-road, timed to reach the center lane as the street arrives
   T.streets.push({ z: -30, car: { x: -10, vx: 6.9, color: '#333' } });
-  sim(2.2);
+  sim(3.0);
   assert.ok(gameIsOver(), 'car crosses into the taxi lane at arrival time');
 });
 
@@ -333,7 +338,7 @@ test('score: crash records the distance as the high score', () => {
   startGame();
   T.set({ nextSpawnAt: 1e9, distance: 500 });
   T.obstacles.push({ x: 0, halfW: 4.15, h: 2.4, z: -4, low: false });
-  sim(0.5);
+  sim(1.3);
   assert.ok(gameIsOver());
   const best = Number(localStorage.getItem('crazyTaxiBest'));
   assert.ok(best >= 500, `best saved to localStorage, got ${best}`);
@@ -345,9 +350,49 @@ test('score: a worse run never lowers the saved best', () => {
   startGame();
   T.set({ nextSpawnAt: 1e9, distance: 10 });
   T.obstacles.push({ x: 0, halfW: 4.15, h: 2.4, z: -4, low: false });
-  sim(0.5);
+  sim(1.3);
   assert.ok(gameIsOver());
   assert.equal(Number(localStorage.getItem('crazyTaxiBest')), before);
+});
+
+test('police: genuinely slower — the real gap grows with distance until it drops out of view', () => {
+  startGame();
+  T.set({ nextSpawnAt: 1e9, distance: 0 });
+  frame();
+  const zNear = G().policeZ;
+  T.set({ distance: 3000 });
+  frame();
+  const zFar = G().policeZ;
+  assert.ok(Math.abs(zNear - 2.2) < 0.05, `starts right behind the taxi, got ${zNear}`);
+  assert.ok(zFar > zNear, `gap grows with distance (near ${zNear}, far ${zFar})`);
+  assert.ok(zFar >= 7.8, `fallen far enough back to be out of view, got ${zFar}`);
+});
+
+test('police: jumps in sync with the taxi after the same delay', () => {
+  startGame();
+  T.set({ nextSpawnAt: 1e9 });
+  sim(0.5); // let some history build up before the jump
+  key('Space');
+  sim(0.15); // well under the 0.3s delay
+  assert.ok(G().taxiY > 0, 'taxi is airborne');
+  assert.equal(G().policeY, 0, 'police has not started its delayed jump yet');
+  sim(0.6); // now past the delay, into the taxi's replayed arc
+  assert.ok(G().policeY > 0, "police is airborne, replaying the taxi's jump after the delay");
+});
+
+test('crash: police catches up during a short cutscene before Game Over shows', () => {
+  startGame();
+  T.set({ nextSpawnAt: 1e9, distance: 400 }); // a long-enough run that it has genuinely fallen back
+  frame();
+  const zBeforeCrash = G().policeZ;
+  T.obstacles.push({ x: 0, halfW: 4.15, h: 2.4, z: -4, low: false });
+  sim(0.3);
+  assert.equal(G().playing, false, 'taxi stops immediately on impact');
+  assert.ok(!gameIsOver(), 'overlay is not shown yet — the catch-up cutscene is still playing');
+  sim(1.0);
+  assert.ok(gameIsOver(), 'overlay appears once the cruiser has caught up');
+  assert.ok(G().policeZ < zBeforeCrash, 'cruiser visibly closed the gap during the cutscene');
+  assert.ok(Math.abs(G().policeZ - 2.2) < 0.05, 'cruiser is back right behind the taxi');
 });
 
 test('resize: canvas tracks the window size', () => {

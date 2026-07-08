@@ -51,20 +51,25 @@ function groundStrip(x1, x2, z1, z2, color, alpha = 1) {
 }
 
 // ---------- scenery: looping city blocks, trees, shrubs ----------
+// several rows per side, near to far, so the skyline reaches the screen
+// edges instead of leaving a gap of bare ground/sky at the sides
 const SCEN_LOOP = 240;
 const BLDG_COLORS = ['#8d99ae', '#bc9a7f', '#a26769', '#7f8c8d', '#9a8c98', '#b8b0a1'];
+const BLDG_ROWS = [{ near: 8, far: 13 }, { near: 15, far: 26 }, { near: 28, far: 55 }];
 const scenery = [];
 for (const side of [-1, 1]) {
-  for (let z = -SCEN_LOOP; z < 0;) {
-    const w = 5 + Math.random() * 4;
-    scenery.push({
-      kind: 'bldg', z, w, depth: 4,
-      x: side * (8 + Math.random() * 2 + w / 2),
-      h: 3.5 + Math.random() * 5.5,
-      color: BLDG_COLORS[Math.floor(Math.random() * BLDG_COLORS.length)],
-      win: Math.random() < 0.3 ? '#ffd97a' : '#2f3b46',
-    });
-    z += w + 2 + Math.random() * 4;
+  for (const row of BLDG_ROWS) {
+    for (let z = -SCEN_LOOP; z < 0;) {
+      const w = 5 + Math.random() * 4;
+      scenery.push({
+        kind: 'bldg', z, w, depth: 4,
+        x: side * (row.near + Math.random() * (row.far - row.near) + w / 2),
+        h: 3.5 + Math.random() * 5.5,
+        color: BLDG_COLORS[Math.floor(Math.random() * BLDG_COLORS.length)],
+        win: Math.random() < 0.3 ? '#ffd97a' : '#2f3b46',
+      });
+      z += w + 2 + Math.random() * 4;
+    }
   }
   for (let z = -SCEN_LOOP; z < 0;) {
     scenery.push(Math.random() < 0.6
@@ -139,10 +144,49 @@ const finalScoreEl = document.getElementById('finalScore');
 
 let playing = false;
 let lane = 1, taxiX = 0, taxiY = 0, vy = 0;
-let policeX = 0;  // pursuing cruiser; follows lanes with a delay, never jumps
 let speed = START_SPEED, distance = 0, nextSpawnAt = 0, dashScroll = 0;
 let best = Number(localStorage.getItem('crazyTaxiBest') || 0);
 bestEl.textContent = best ? `Best: ${best} m` : '';
+
+// ---------- pursuing police cruiser ----------
+// replays the taxi's exact lane + jump path after a fixed delay. The
+// cruiser is genuinely a bit slower than the taxi, so the real gap between
+// them grows with distance driven — rendered as z increasing from "right
+// behind you" toward the camera's own following distance, at which point
+// it has fallen so far back it's behind the camera and drops out of view.
+// (z must grow toward the camera, not shrink toward the horizon: the
+// horizon is the "ahead" vanishing point in this camera, so anything that
+// shrinks toward it reads as driving away forward, not falling behind.)
+const POLICE_Z_INITIAL = 2.2;     // "right behind you" render depth
+const POLICE_GAP_RATE = 0.009;    // extra depth gained per meter driven (how much slower it is)
+const POLICE_Z_VISIBLE_MAX = 7.8; // beyond this it's essentially at the camera — stop drawing
+const POLICE_DELAY = 0.3;         // seconds behind the taxi's own lane/jump path
+const CRASH_DURATION = 0.7;       // catch-up cutscene length on Game Over
+let policeX = 0, policeY = 0, policeZ = POLICE_Z_INITIAL;
+let playTime = 0, history = [];
+let crashing = false, crashT = 0, crashStartZ = POLICE_Z_INITIAL;
+
+function pushHistory() {
+  history.push({ t: playTime, x: taxiX, y: taxiY });
+  const cutoff = playTime - POLICE_DELAY - 0.5;
+  while (history.length > 1 && history[1].t < cutoff) history.shift();
+}
+function sampleDelayed() {
+  const target = playTime - POLICE_DELAY;
+  if (history.length === 0 || target <= history[0].t) {
+    const h0 = history[0] || { x: 0, y: 0 };
+    return { x: h0.x, y: h0.y };
+  }
+  for (let i = history.length - 1; i >= 1; i--) {
+    if (history[i - 1].t <= target) {
+      const a = history[i - 1], b = history[i];
+      const f = b.t > a.t ? (target - a.t) / (b.t - a.t) : 0;
+      return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
+    }
+  }
+  const last = history[history.length - 1];
+  return { x: last.x, y: last.y };
+}
 
 addEventListener('keydown', (e) => {
   if (!playing) return;
@@ -157,8 +201,11 @@ addEventListener('keydown', (e) => {
 function start() {
   obstacles.length = 0;
   streets.length = 0;
-  lane = 1; taxiX = 0; taxiY = 0; vy = 0; policeX = 0;
+  lane = 1; taxiX = 0; taxiY = 0; vy = 0;
   speed = START_SPEED; distance = 0; nextSpawnAt = 40;
+  policeX = 0; policeY = 0; policeZ = POLICE_Z_INITIAL;
+  playTime = 0; history = [];
+  crashing = false; crashT = 0;
   startOverlay.classList.add('hidden');
   overOverlay.classList.add('hidden');
   playing = true;
@@ -166,14 +213,25 @@ function start() {
 document.getElementById('startBtn').onclick = start;
 document.getElementById('restartBtn').onclick = start;
 
-function gameOver() {
-  playing = false;
+function finalizeGameOver() {
   const score = Math.floor(distance);
   best = Math.max(best, score);
   localStorage.setItem('crazyTaxiBest', best);
   bestEl.textContent = `Best: ${best} m`;
   finalScoreEl.textContent = `You drove ${score} m — Best: ${best} m`;
   overOverlay.classList.remove('hidden');
+}
+
+// on impact: freeze the run and let the trailing cruiser close the gap
+// before the Game Over screen appears
+function crash() {
+  if (crashing) return;
+  playing = false;
+  crashing = true;
+  crashT = 0;
+  crashStartZ = policeZ;
+  policeX = taxiX;
+  policeY = 0;
 }
 
 // ---------- drawing: scenery ----------
@@ -298,6 +356,35 @@ function drawSign(o, alpha) {
   ctx.globalAlpha = 1;
 }
 
+// traffic light at a cross-street intersection: green when the street is
+// clear, red when a car is crossing it
+function drawStoplight(st, alpha) {
+  if (st.z > CAM_Z - 1) return;
+  const on = st.car ? '#ff2222' : '#22cc44';
+  const glow = st.car ? 'rgba(255,34,34,0.35)' : 'rgba(34,204,68,0.35)';
+  for (const side of [-1, 1]) {
+    const px = side * (ROAD_HALF + 0.6); // hugs the road edge, clear of the tree/shrub band
+    const pb = project(px, 0, st.z), pt = project(px, 3.2, st.z);
+    const u = pb.s;
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#555';
+    ctx.fillRect(pb.x - 0.06 * u, pt.y, 0.12 * u, pb.y - pt.y);
+    const headB = project(px, 3.2, st.z), headT = project(px, 4.1, st.z);
+    ctx.fillStyle = '#222';
+    ctx.fillRect(headB.x - 0.35 * u, headT.y, 0.7 * u, headB.y - headT.y);
+    const cy = (headB.y + headT.y) / 2;
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(headB.x, cy, 0.45 * u, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = on;
+    ctx.beginPath();
+    ctx.arc(headB.x, cy, 0.26 * u, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+}
+
 // crossing car, seen from the side
 function drawCar(car, z, alpha) {
   if (z > CAM_Z - 1) return;
@@ -376,13 +463,15 @@ function drawTaxi() {
 }
 
 function drawPolice() {
-  const p = project(policeX, 0, 2.8);   // a little behind the taxi
+  if (policeZ >= POLICE_Z_VISIBLE_MAX) return; // fallen far enough behind to be out of view
+  const g = project(policeX, 0, policeZ);
+  const p = project(policeX, policeY, policeZ);
   const u = p.s;
 
   ctx.globalAlpha = 0.3;
   ctx.fillStyle = '#000';
   ctx.beginPath();
-  ctx.ellipse(p.x, p.y, 1.1 * u, 0.28 * u, 0, 0, Math.PI * 2);
+  ctx.ellipse(g.x, g.y, 1.1 * u, 0.28 * u, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.globalAlpha = 1;
 
@@ -459,25 +548,31 @@ function render() {
   }
 
   // cross streets: asphalt matches the main road so the junction is seamless;
-  // markings stop clear of the intersection box, like real road paint
+  // markings stop clear of the intersection box, like real road paint.
+  // extends to ±62 so the street reaches the screen edges alongside the
+  // wider cityscape, instead of cutting off into bare ground.
+  const ST_HALF = 62;
   for (const st of streets) {
     const zb = st.z - 3;
     if (zb > CAM_Z - 1) continue;
     const zf = Math.min(st.z + 3, CAM_Z - 1);
     const alpha = Math.max(0, Math.min(1, (st.z - SPAWN_Z) / 15));
-    groundStrip(-20, 20, zb, zf, '#3a3a3a', alpha);
+    groundStrip(-ST_HALF, ST_HALF, zb, zf, '#3a3a3a', alpha);
     // stop bars only across the main road
     groundStrip(-ROAD_HALF, ROAD_HALF, zb, zb + 0.3, '#e8e8e8', alpha * 0.85);
     groundStrip(-ROAD_HALF, ROAD_HALF, zf - 0.3, zf, '#e8e8e8', alpha * 0.85);
     // yellow edge lines along the cross street, broken at the main road
     for (const ze of [st.z - 2.7, st.z + 2.55]) {
       if (ze + 0.15 > CAM_Z - 1) continue;
-      groundStrip(-20, -5.2, ze, ze + 0.15, '#ffcc00', alpha);
-      groundStrip(5.2, 20, ze, ze + 0.15, '#ffcc00', alpha);
+      groundStrip(-ST_HALF, -5.2, ze, ze + 0.15, '#ffcc00', alpha);
+      groundStrip(5.2, ST_HALF, ze, ze + 0.15, '#ffcc00', alpha);
     }
     // white center dashes, also broken at the main road
     if (st.z + 0.08 < CAM_Z - 1) {
-      for (const dx of [-20, -16, -12, -8.5, 6, 9.5, 13.5, 17.5]) {
+      for (let dx = -ST_HALF; dx < -5.2; dx += 4) {
+        groundStrip(dx, dx + 2.5, st.z - 0.08, st.z + 0.08, '#fff', alpha);
+      }
+      for (let dx = 6; dx < ST_HALF; dx += 4) {
         groundStrip(dx, dx + 2.5, st.z - 0.08, st.z + 0.08, '#fff', alpha);
       }
     }
@@ -490,12 +585,18 @@ function render() {
   ctx.fillStyle = haze;
   ctx.fillRect(0, HORIZON, W, H * 0.09);
 
-  // scenery + obstacles + crossing cars, far → near, fading in from the haze
+  // scenery + obstacles + crossing cars + stoplights, far → near, fading in
+  // from the haze. Stoplights must be depth-sorted with the buildings —
+  // drawing them in the earlier flat ground-markings pass let any building
+  // painted afterward cover them regardless of which was actually closer.
   const cars = streets.filter((s) => s.car).map((s) => ({ kind: 'car', z: s.z, car: s.car }));
-  const items = [...scenery, ...obstacles, ...cars].sort((a, b) => a.z - b.z);
+  const lights = streets.map((s) => ({ kind: 'light', z: s.z, car: s.car }));
+  const items = [...scenery, ...obstacles, ...cars, ...lights].sort((a, b) => a.z - b.z);
   for (const it of items) {
     if (it.kind === 'car') {
       drawCar(it.car, it.z, Math.min(1, (it.z - SPAWN_Z) / 15));
+    } else if (it.kind === 'light') {
+      drawStoplight(it, Math.max(0, Math.min(1, (it.z - SPAWN_Z) / 15)));
     } else if (it.kind) {
       // never draw scenery on top of a cross street
       const zNear = it.z + (it.depth ? 0 : 1);
@@ -532,13 +633,20 @@ function tick(now) {
 
     // taxi: slide toward lane, jump physics
     taxiX += (LANE_X[lane] - taxiX) * Math.min(1, dt * 12);
-    // police chases the taxi's x with a slower lerp = built-in reaction delay
-    policeX += (taxiX - policeX) * Math.min(1, dt * 4);
     if (taxiY > 0 || vy > 0) {
       vy -= GRAVITY * dt;
       taxiY = Math.max(0, taxiY + vy * dt);
       if (taxiY === 0) vy = 0;
     }
+
+    // police: replay the taxi's lane + jump path after a fixed delay. It's
+    // genuinely slower, so the real gap (distance * rate) grows with the run.
+    playTime += dt;
+    pushHistory();
+    const delayed = sampleDelayed();
+    policeX = delayed.x;
+    policeY = delayed.y;
+    policeZ = Math.min(POLICE_Z_VISIBLE_MAX, POLICE_Z_INITIAL + distance * POLICE_GAP_RATE);
 
     // scroll scenery on its loop
     for (const s of scenery) {
@@ -556,7 +664,7 @@ function tick(now) {
       if (st.car && Math.abs(st.z) < TAXI_HALF_L + 1.0 &&
           Math.abs(st.car.x - taxiX) < TAXI_HALF_W + CAR_HALF_W - 0.2 &&
           taxiY <= LOW_H) {
-        gameOver();
+        crash();
       }
     }
 
@@ -575,11 +683,22 @@ function tick(now) {
       if (Math.abs(o.z) < TAXI_HALF_L + 0.5 &&
           Math.abs(o.x - taxiX) < TAXI_HALF_W + o.halfW - 0.2 &&
           !(o.low && taxiY > LOW_H)) {
-        gameOver();
+        crash();
       }
     }
 
     hud.childNodes[0].textContent = `${Math.floor(distance)} m`;
+  }
+
+  if (crashing) {
+    crashT += dt;
+    const t = Math.min(1, crashT / CRASH_DURATION);
+    const eased = 1 - (1 - t) ** 3;
+    policeZ = crashStartZ + (POLICE_Z_INITIAL - crashStartZ) * eased;
+    if (t >= 1) {
+      crashing = false;
+      finalizeGameOver();
+    }
   }
 
   camX = taxiX * 0.4; // slight camera follow for depth feel
@@ -589,7 +708,10 @@ requestAnimationFrame(tick);
 
 // ponytail: test hook consumed by test.mjs; inert in normal play
 window.__test = {
-  get: () => ({ playing, lane, taxiX, taxiY, vy, speed, distance, nextSpawnAt, best, policeX }),
+  get: () => ({
+    playing, lane, taxiX, taxiY, vy, speed, distance, nextSpawnAt, best,
+    policeX, policeY, policeZ, crashing,
+  }),
   set: (p) => {
     if (p.distance !== undefined) distance = p.distance;
     if (p.nextSpawnAt !== undefined) nextSpawnAt = p.nextSpawnAt;
